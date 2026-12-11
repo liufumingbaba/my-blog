@@ -6,6 +6,8 @@ description: Redis-Sentinel-PredixyRS-Keepalived-高可用部署文档
 # Redis 7.4.11 + Sentinel + predixy-rs + Keepalived 高可用集群部署手册
 
 > **版本**：2026-12 生产零僵尸终极交付版
+> **开源项目**：[https://github.com/liufumingbaba/predixy-rs](https://github.com/liufumingbaba/predixy-rs)（BSD 3-Clause，支持 `linux/amd64` & `linux/arm64`）
+> **预构建镜像**：`ghcr.io/liufumingbaba/predixy-rs:1.0.0`（或 `:latest`）
 > **架构拓扑**：3 节点 Redis 7.4.11 主从 + 3 节点 Sentinel 哨兵 + 2 节点 predixy-rs (Rust 1.0.0) 代理 + 2 节点 Keepalived (VRRP VIP)
 > **规划地址（示例内网）**：Redis/Sentinel `192.168.10.11 ~ 13` | 代理/Keepalived `192.168.10.16 ~ 17` | 业务 VIP `192.168.10.15`
 > **执行用户**：`root`
@@ -96,6 +98,7 @@ description: Redis-Sentinel-PredixyRS-Keepalived-高可用部署文档
    - 部署 **3 个 Sentinel + `quorum 2`**，允许任意 1 台物理机/容器完全宕机，剩余 2 个节点依然能达成多数派共识并秒级完成主从切换。
 
 2. **为什么采用 `predixy-rs:1.0.0` 全量 Rust 重写版代理？**
+   - 项目已开源：[https://github.com/liufumingbaba/predixy-rs](https://github.com/liufumingbaba/predixy-rs)（基于原版 [joyieldInc/predixy](https://github.com/joyieldInc/predixy) 设计理念与 `.conf` 语法，采用纯 Rust + Tokio 全量重写，沿用 BSD 3-Clause 开源协议）。
    - **内存安全与零僵尸进程**：彻底消除 C++ 遗产代码的内存越界隐患；内置 `--healthcheck` 与 `--check-config` 子命令，容器内无需 shell 或外部探活进程，杜绝僵尸进程堆积。
    - **完整兼容 Redis 7（RESP2 & RESP3）**：穿透识别后端真实版本号（Navicat/RedisInsight 连接代理可直接显示真实版本 `7.4.11`），支持非 0 逻辑库（DB 0 ~ DB 15）及独立 DB 0 故障毫秒级自动恢复。
    - **人类可读中文分类运维日志**：原生输出 `[配置]`、`[哨兵]`、`[后端连接]`、`[启动]`、`[运行状态]`、`[后端故障]`、`[后端恢复]`、`[哨兵切换]` 分类日志，配合 `ProbeSilent true` 屏蔽高频探活刷屏。
@@ -108,11 +111,11 @@ description: Redis-Sentinel-PredixyRS-Keepalived-高可用部署文档
 
 ### 1.3 技术栈版本清单
 
-| 组件 | 镜像版本 | 运行用户 | 网络模式 | 核心端口 |
+| 组件 | 镜像地址与版本 | 运行用户 | 网络模式 | 核心端口 |
 | --- | --- | --- | --- | --- |
 | Redis Server | `redis:7.4.11-alpine` | `999:999` (redis) | `host` | `16379` |
 | Redis Sentinel | `redis:7.4.11-alpine` | `999:999` (redis) | `host` | `26379` |
-| Predixy 代理 | `predixy-rs:1.0.0-amd64` (ARM64 用 `-arm64`) | `65532:65532` (非 root) | `host` | `7617` (可选指标 `9121`) |
+| Predixy 代理 | `ghcr.io/liufumingbaba/predixy-rs:1.0.0`（多架构自动适配 `amd64`/`arm64`） | `65532:65532` (非 root) | `host` | `7617` (可选指标 `9121`) |
 | Keepalived | `osixia/keepalived:2.3.4` | `root` (`NET_ADMIN`/`NET_RAW`) | `host` | VRRP 协议 (IP 协议号 112) |
 
 ---
@@ -172,9 +175,35 @@ if [ -f /etc/rc.local ]; then
 fi
 ```
 
-### 2.4 检查 Docker 镜像与防火墙放行
+### 2.4 获取 Docker 镜像与防火墙放行
 
-确认 5 台节点已导入对应离线镜像：
+#### 方式 A：在线直接拉取镜像（推荐，自动识别 x86_64 / ARM64）
+
+```bash
+# 存储节点（10.11 ~ 10.13）
+docker pull redis:7.4.11-alpine
+
+# 代理与 Keepalived 节点（10.16 ~ 10.17）
+docker pull ghcr.io/liufumingbaba/predixy-rs:1.0.0
+docker pull osixia/keepalived:2.3.4
+```
+
+> 若国内服务器访问 `ghcr.io` 较慢，可配置宿主机代理或使用镜像加速源（如 `ghcr.nju.edu.cn/liufumingbaba/predixy-rs:1.0.0`）。
+
+#### 方式 B：离线环境导入镜像包
+
+可从 GitHub Releases 下载离线镜像包：
+- 下载地址：[https://github.com/liufumingbaba/predixy-rs/releases](https://github.com/liufumingbaba/predixy-rs/releases)
+
+```bash
+# x86_64 服务器
+docker load -i predixy-rs-1.0.0-amd64.tar.gz
+
+# ARM64 服务器
+docker load -i predixy-rs-1.0.0-arm64.tar.gz
+```
+
+拉取或导入完成后确认镜像已就位：
 
 ```bash
 docker images | grep -E 'redis|predixy-rs|keepalived'
@@ -281,11 +310,13 @@ chmod 0640 /usr/local/predixy/conf/*.conf
 在启动服务前，利用 `predixy-rs` 内置的配置校验器进行语法与连通性静态检查（可提前拦截 `BufSize` 单位错误、密码遗漏、缩进语法错误）：
 
 ```bash
+# 若使用离线导入的本地镜像，请将镜像名替换为 predixy-rs:1.0.0-amd64（ARM64 用 -arm64）
 docker run --rm \
   --user 65532:65532 \
+  --entrypoint /usr/local/bin/predixy-rs \
   -v /usr/local/predixy/conf:/etc/predixy:ro \
-  predixy-rs:1.0.0-amd64 \
-  /usr/local/bin/predixy-rs --check-config /etc/predixy/predixy.conf
+  ghcr.io/liufumingbaba/predixy-rs:1.0.0 \
+  --check-config /etc/predixy/predixy.conf
 ```
 
 看到配置校验通过后，正式启动代理容器：
@@ -458,3 +489,7 @@ chmod 0700 /usr/local/keepalived/check_predixy.sh
 cd /usr/local/predixy && docker-compose -f predixy-dockercompose.yml up -d --force-recreate
 cd /usr/local/keepalived && docker-compose -f keepalived-dockercompose.yml up -d --force-recreate
 ```
+
+---
+
+> 如果本文和 `predixy-rs` 对你有帮助，欢迎到 GitHub 点个 Star 支持一下：[https://github.com/liufumingbaba/predixy-rs](https://github.com/liufumingbaba/predixy-rs) ⭐
